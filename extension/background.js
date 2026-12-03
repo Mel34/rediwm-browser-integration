@@ -8,14 +8,20 @@ let nativo = null;
 let espera = 2000;
 
 function conectarNativo() {
-  nativo = browser.runtime.connectNative(HOST);
-  nativo.onMessage.addListener(onOrden);
-  nativo.onDisconnect.addListener((p) => {
-    console.warn("zen-mpris-tabs: host desconectado", p.error && p.error.message);
+  const port = browser.runtime.connectNative(HOST);
+  nativo = port;
+  port.onMessage.addListener((msg) => {
+    if (nativo === port) onOrden(msg);
+  });
+  port.onDisconnect.addListener(() => {
+    // Ignore disconnects from an obsolete native-host connection.
+    if (nativo !== port) return;
+    console.warn("zen-mpris-tabs: host desconectado", port.error && port.error.message);
     nativo = null;
     setTimeout(conectarNativo, espera);
     espera = Math.min(espera * 2, 60000);
   });
+  // A restarted host has no players; replay only the current live frames.
   for (const id of pestanas.keys()) publicar(id);
 }
 
@@ -87,13 +93,16 @@ browser.runtime.onConnect.addListener((port) => {
   p.frames.set(frameId, f);
 
   port.onMessage.addListener((estado) => {
+    // A replaced frame can still deliver buffered messages during navigation.
+    if (pestanas.get(tabId) !== p || p.frames.get(frameId) !== f) return;
     f.estado = estado;
     f.t = Date.now();
     publicar(tabId);
   });
   port.onDisconnect.addListener(() => {
-    // Navegó, recargó o cerró el marco.
-    if (p.frames.get(frameId) === f) p.frames.delete(frameId);
+    // Don't remove a newer frame (or tab) when an obsolete port disconnects.
+    if (pestanas.get(tabId) !== p || p.frames.get(frameId) !== f) return;
+    p.frames.delete(frameId);
     if (!p.frames.size) pestanas.delete(tabId);
     publicar(tabId);
   });
