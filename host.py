@@ -13,6 +13,7 @@ import asyncio
 import json
 import os
 import re
+import secrets
 import struct
 import sys
 import time
@@ -38,6 +39,10 @@ def navegador():
 
 
 NAVEGADOR = navegador()
+# Tab IDs are only unique within one browser instance. Separate processes and
+# profiles must never contend for the same well-known MPRIS bus name.
+NOMBRE_BUS = f"org.mpris.MediaPlayer2.{NAVEGADOR}.instance{secrets.token_hex(8)}"
+MAX_MENSAJE = 1024 * 1024
 
 
 def log(*a):
@@ -220,7 +225,7 @@ class Jugador:
         self.bus = await MessageBus(bus_type=BusType.SESSION).connect()
         self.bus.export(RUTA, self.raiz)
         self.bus.export(RUTA, self.rep)
-        await self.bus.request_name(f"org.mpris.MediaPlayer2.{NAVEGADOR}.tab{self.id}")
+        await self.bus.request_name(f"{NOMBRE_BUS}.tab{self.id}")
 
     def cerrar(self):
         if self.bus:
@@ -297,7 +302,7 @@ def identidad_libre(sitio):
 
 async def manejar(msg):
     tab = msg.get("id")
-    if not isinstance(tab, int):
+    if type(tab) is not int or tab < 0:
         return
     if msg.get("type") == "remove":
         j = jugadores.pop(tab, None)
@@ -309,7 +314,7 @@ async def manejar(msg):
     j = jugadores.get(tab)
     if not j:
         j = Jugador(tab, identidad_libre(msg.get("site")))
-        log("nueva pestaña", tab, msg.get("site"), "mundo:", msg.get("world"))
+        log("nueva pestaña", tab)
         j.actualizar(msg)
         jugadores[tab] = j
         try:
@@ -329,7 +334,11 @@ async def principal():
     while True:
         try:
             cab = await lector.readexactly(4)
-            datos = await lector.readexactly(struct.unpack("@I", cab)[0])
+            longitud = struct.unpack("@I", cab)[0]
+            if not 0 < longitud <= MAX_MENSAJE:
+                log("invalid native message length", longitud)
+                break
+            datos = await lector.readexactly(longitud)
         except asyncio.IncompleteReadError:
             break  # Zen se cerró
         try:
