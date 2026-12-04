@@ -11,7 +11,7 @@ fn micros(seconds: f64) i64 {
 const Tab = struct {
     state: player.Player,
     service: c.struct_media_service,
-    identity: [:0]u8,
+    identity: []u8,
     track: [128:0]u8 = undefined,
 
     fn snapshot(ctx: ?*anyopaque, out: *c.struct_media_snapshot) callconv(.c) void {
@@ -19,10 +19,10 @@ const Tab = struct {
         const s = self.state.message.parsed.value;
         const track = std.fmt.bufPrintZ(&self.track, "/org/mpris/MediaPlayer2/firefox/tab{d}/t{d}", .{ s.id, self.state.track }) catch unreachable;
         out.* = .{
-            .identity = self.identity.ptr,
+            .identity = @ptrCast(self.identity.ptr),
             .desktop = "firefox",
             .track = track.ptr,
-            .title = if (s.title.len > 0) s.title.ptr else self.identity.ptr,
+            .title = if (s.title.len > 0) s.title.ptr else @as([*:0]const u8, @ptrCast(self.identity.ptr)),
             .url = s.url.ptr,
             .artist = if (s.artist.len > 0) s.artist.ptr else s.site.ptr,
             .album = s.album.ptr,
@@ -81,15 +81,19 @@ const Host = struct {
             if (old.canPrev != s.canPrev) mask |= 8;
             if (old.canSeek != s.canSeek) mask |= 16;
             if (old.rate != s.rate) mask |= 32;
+            const seeked = s.seeked;
             tab.state.replace(message, c.media_now());
-            if (c.media_changed(&tab.service, mask, @intFromBool(s.seeked), micros(tab.state.position(c.media_now()))) < 0) return error.BusSignal;
+            if (c.media_changed(&tab.service, mask, @intFromBool(seeked), micros(tab.state.position(c.media_now()))) < 0) return error.BusSignal;
             return;
         }
         errdefer message.deinit();
         if (self.tabs.count() >= 256) return error.PlayerLimit;
         const tab = try a.create(Tab);
         errdefer a.destroy(tab);
-        const identity = try a.dupeZ(u8, if (s.site.len > 0) s.site else "Firefox");
+        const identity_text = if (s.site.len > 0) s.site else "Firefox";
+        const identity = try a.alloc(u8, identity_text.len + 1);
+        @memcpy(identity[0..identity_text.len], identity_text);
+        identity[identity_text.len] = 0;
         errdefer a.free(identity);
         tab.* = .{
             .state = .{ .message = message, .updated_us = c.media_now() },
