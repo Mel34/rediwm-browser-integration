@@ -30,6 +30,7 @@ pub const c = struct {
     pub extern "c" fn printf([*:0]const u8, ...) c_int;
     pub extern "c" fn puts([*:0]const u8) c_int;
     pub extern "c" fn fflush(?*anyopaque) c_int;
+    pub extern fn report_error([*:0]const u8) c_int;
     pub extern fn media_now() u64;
     pub extern fn media_init(*u64) c_int;
     pub extern fn media_poll([*]*struct_media_service, c_uint) c_int;
