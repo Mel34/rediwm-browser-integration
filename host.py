@@ -23,7 +23,7 @@ from dbus_fast.aio import MessageBus
 from dbus_fast.service import ServiceInterface, dbus_property, method, signal
 
 RUTA = "/org/mpris/MediaPlayer2"
-LOG = os.path.expanduser("~/.cache/zen-mpris-tabs.log")
+LOG = os.path.expanduser("~/.cache/rediwm-browser-integration.log")
 
 
 def navegador():
