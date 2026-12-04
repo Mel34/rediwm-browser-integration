@@ -157,6 +157,7 @@ void media_close(struct media_service *s) {
 #include <signal.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 int report_error(const char *name) {
     return fprintf(stderr, "rediwm native host: %s\n", name);
@@ -184,7 +185,43 @@ uint64_t media_now(void) {
     return (uint64_t)t.tv_sec * 1000000 + t.tv_nsec / 1000;
 }
 
+/* Browser-provided native hosts normally have the browser as their parent.
+ * The override makes standalone tests deterministic. Sanitize both sources
+ * because the result becomes a D-Bus name component and an object path. */
+static char browser[41] = "firefox";
+
+static void detect_browser(void) {
+    const char *name = getenv("REDIWM_MEDIA_BROWSER");
+    char parent_name[64] = {0};
+    if (!name || !*name) {
+        char path[64];
+        snprintf(path, sizeof(path), "/proc/%ld/comm", (long)getppid());
+        FILE *f = fopen(path, "r");
+        if (f) {
+            if (fgets(parent_name, sizeof(parent_name), f))
+                name = parent_name;
+            fclose(f);
+        }
+    }
+    if (!name || !*name) return;
+    size_t len = strcspn(name, "\\r\\n");
+    if (len >= 4 && !strncmp(name + len - 4, "-bin", 4)) len -= 4;
+    size_t used = 0;
+    for (size_t i = 0; i < len && used < sizeof(browser) - 1; ++i) {
+        unsigned char ch = (unsigned char)name[i];
+        if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
+        browser[used++] = (ch >= 'a' && ch <= 'z') ||
+                          (ch >= '0' && ch <= '9') || ch == '_' ? ch : '_';
+    }
+    if (!used) return;
+    browser[used] = '\\0';
+    if (browser[0] >= '0' && browser[0] <= '9') browser[0] = 'b';
+}
+
+const char *media_browser(void) { return browser; }
+
 int media_init(uint64_t *nonce) {
+    detect_browser();
     signal(SIGPIPE, SIG_IGN);
     int flags = fcntl(1, F_GETFL);
     if (flags < 0 || fcntl(1, F_SETFL, flags | O_NONBLOCK) < 0) return -errno;
