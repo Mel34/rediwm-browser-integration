@@ -156,6 +156,11 @@ void media_close(struct media_service *s) {
 #include <sys/random.h>
 #include <signal.h>
 #include <fcntl.h>
+#include <stdio.h>
+
+int report_error(const char *name) {
+    return fprintf(stderr, "rediwm native host: %s\n", name);
+}
 
 /* Single-threaded bounded output queue. Never block a D-Bus callback. */
 static unsigned char output[65536];
