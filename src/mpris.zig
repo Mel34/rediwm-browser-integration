@@ -34,7 +34,7 @@ pub const c = struct {
     pub extern fn media_browser() [*:0]const u8;
     pub extern fn media_now() u64;
     pub extern fn media_init(*u64) c_int;
-    pub extern fn media_poll([*]*struct_media_service, c_uint) c_int;
+    pub extern fn media_poll([*]*struct_media_service, c_uint, *c_uint) c_int;
     pub extern fn media_read([*]u8, c_uint) c_int;
     pub extern fn media_write([*]const u8, c_uint) c_int;
     pub extern fn media_changed(*struct_media_service, c_uint, c_int, i64) c_int;
