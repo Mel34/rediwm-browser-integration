@@ -32,7 +32,7 @@ function harness() {
     runtime: {
       onConnect: event(),
       connectNative(name) {
-        assert.equal(name, "zen_mpris_tabs");
+        assert.equal(name, "rediwm_media");
         const p = port();
         hosts.push(p);
         return p;
@@ -58,7 +58,7 @@ function harness() {
   }, { filename: "background.js" });
   function frame(tabId = 17, frameId = 0) {
     const p = port();
-    p.name = "medios";
+    p.name = "media";
     p.sender = { tab: {
       id: tabId,
       title: "Browser Tab",

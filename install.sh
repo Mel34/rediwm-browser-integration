@@ -4,16 +4,16 @@
 #   ./install.sh --remove   uninstall
 set -eu
 
-NOMBRE=zen_mpris_tabs
-DESTINO="${XDG_DATA_HOME:-$HOME/.local/share}/zen-mpris-tabs"
-IDS='"zen-mpris-tabs@afesant.github.io"'
+HOST_NAME=rediwm_media
+DESTINATION="${XDG_DATA_HOME:-$HOME/.local/share}/rediwm-browser-integration"
+IDS='"media@rediwm"'
 # Firefox reads ~/.mozilla; Zen and LibreWolf each have their own folder.
-CARPETAS="$HOME/.mozilla/native-messaging-hosts $HOME/.zen/native-messaging-hosts $HOME/.librewolf/native-messaging-hosts"
+DIRECTORIES="$HOME/.mozilla/native-messaging-hosts $HOME/.zen/native-messaging-hosts $HOME/.librewolf/native-messaging-hosts"
 
 if [ "${1:-}" = "--remove" ]; then
-    for c in $CARPETAS; do rm -f "$c/$NOMBRE.json"; done
-    rm -f "$DESTINO/host.py"
-    rmdir "$DESTINO" 2>/dev/null || true
+    for c in $DIRECTORIES; do rm -f "$c/$HOST_NAME.json"; done
+    rm -f "$DESTINATION/host.py"
+    rmdir "$DESTINATION" 2>/dev/null || true
     echo "Native host removed."
     exit 0
 fi
@@ -27,20 +27,20 @@ if ! python3 -c 'import dbus_fast' 2>/dev/null; then
     exit 1
 fi
 
-mkdir -p "$DESTINO"
-install -m 755 "$(dirname "$0")/host.py" "$DESTINO/host.py"
+mkdir -p "$DESTINATION"
+install -m 755 "$(dirname "$0")/host.py" "$DESTINATION/host.py"
 
-for c in $CARPETAS; do
+for c in $DIRECTORIES; do
     mkdir -p "$c"
-    cat > "$c/$NOMBRE.json" <<FIN
+    cat > "$c/$HOST_NAME.json" <<EOF
 {
-  "name": "$NOMBRE",
+  "name": "$HOST_NAME",
   "description": "One MPRIS player per browser tab",
-  "path": "$DESTINO/host.py",
+  "path": "$DESTINATION/host.py",
   "type": "stdio",
   "allowed_extensions": [$IDS]
 }
-FIN
+EOF
 done
-echo "Native host installed in $DESTINO."
+echo "Native host installed in $DESTINATION."
 echo "Now install the extension and reload any tabs that were already open."
