@@ -228,22 +228,21 @@ int media_init(uint64_t *nonce) {
     return getrandom(nonce, sizeof(*nonce), 0) == sizeof(*nonce) ? 0 : -EIO;
 }
 
-int media_poll(struct media_service **services, unsigned count) {
+int media_poll(struct media_service **services, unsigned count, unsigned *failed_index) {
     struct pollfd fds[258] = {{.fd = 0, .events = POLLIN}};
-    if (count > 256) return -EINVAL;
+    if (count > 256 || (count && !failed_index)) return -EINVAL;
     uint64_t deadline = UINT64_MAX;
     for (unsigned i = 0; i < count; ++i) {
         sd_bus *bus = services[i]->bus;
         int r = sd_bus_process(bus, NULL);
-        if (r < 0) return r;
+        if (r < 0) { *failed_index = i; return 2; }
         if (r > 0) deadline = 0;
         int fd = sd_bus_get_fd(bus), events = sd_bus_get_events(bus);
-        if (fd < 0) return fd;
-        if (events < 0) return events;
+        if (fd < 0 || events < 0) { *failed_index = i; return 2; }
         fds[i+1] = (struct pollfd){.fd = fd, .events = events};
         uint64_t timeout;
         r = sd_bus_get_timeout(bus, &timeout);
-        if (r < 0) return r;
+        if (r < 0) { *failed_index = i; return 2; }
         if (timeout < deadline) deadline = timeout;
     }
     uint64_t now = media_now();
@@ -255,6 +254,12 @@ int media_poll(struct media_service **services, unsigned count) {
     r = poll(fds, count + 2, ms);
     if (r < 0) return errno == EINTR ? 0 : -errno;
     if (fds[count + 1].revents & (POLLERR | POLLHUP | POLLNVAL)) return -EPIPE;
+    for (unsigned i = 0; i < count; ++i) {
+        if (fds[i+1].revents & (POLLERR | POLLHUP | POLLNVAL)) {
+            *failed_index = i;
+            return 2;
+        }
+    }
     if (fds[count + 1].revents & POLLOUT) {
         r = flush_output();
         if (r < 0) return r;
