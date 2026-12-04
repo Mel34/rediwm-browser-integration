@@ -1,0 +1,147 @@
+#include "mpris_bus.h"
+#include <string.h>
+#include <errno.h>
+
+#define PATH "/org/mpris/MediaPlayer2"
+#define ROOT "org.mpris.MediaPlayer2"
+#define PLAYER ROOT ".Player"
+#define TRY(x) do { int r_ = (x); if (r_ < 0) return r_; } while (0)
+
+static int entry(sd_bus_message *m, const char *key, const char *sig, const void *value) {
+    TRY(sd_bus_message_open_container(m, 'e', "sv"));
+    TRY(sd_bus_message_append(m, "s", key));
+    TRY(sd_bus_message_open_container(m, 'v', sig));
+    if (!strcmp(sig, "as")) {
+        TRY(sd_bus_message_open_container(m, 'a', "s"));
+        TRY(sd_bus_message_append(m, "s", (const char *)value));
+        TRY(sd_bus_message_close_container(m));
+    } else {
+        TRY(sd_bus_message_append_basic(m, sig[0], value));
+    }
+    TRY(sd_bus_message_close_container(m));
+    return sd_bus_message_close_container(m);
+}
+
+static int property(sd_bus *bus, const char *path, const char *interface,
+                    const char *name, sd_bus_message *reply, void *userdata, sd_bus_error *error) {
+    (void)bus; (void)path; (void)interface; (void)error;
+    struct media_service *service = userdata;
+    struct media_snapshot s = {0};
+    service->snapshot(service->context, &s);
+#define IS(n) (!strcmp(name, n))
+    if (IS("Identity")) return sd_bus_message_append(reply, "s", s.identity);
+    if (IS("DesktopEntry")) return sd_bus_message_append(reply, "s", s.desktop);
+    if (IS("SupportedUriSchemes") || IS("SupportedMimeTypes")) return sd_bus_message_append(reply, "as", 0);
+    if (IS("PlaybackStatus")) return sd_bus_message_append(reply, "s", s.playing ? "Playing" : "Paused");
+    if (IS("Position")) return sd_bus_message_append(reply, "x", s.position);
+    if (IS("Rate")) return sd_bus_message_append(reply, "d", s.rate);
+    if (IS("MinimumRate")) return sd_bus_message_append(reply, "d", 0.25);
+    if (IS("MaximumRate")) return sd_bus_message_append(reply, "d", 4.0);
+    if (IS("Volume")) return sd_bus_message_append(reply, "d", 1.0);
+    if (IS("Metadata")) {
+        TRY(sd_bus_message_open_container(reply, 'a', "{sv}"));
+        TRY(entry(reply, "mpris:trackid", "o", s.track));
+        TRY(entry(reply, "xesam:title", "s", s.title));
+        TRY(entry(reply, "xesam:url", "s", s.url));
+        if (*s.artist) TRY(entry(reply, "xesam:artist", "as", s.artist));
+        if (*s.album) TRY(entry(reply, "xesam:album", "s", s.album));
+        if (*s.art) TRY(entry(reply, "mpris:artUrl", "s", s.art));
+        if (s.duration > 0) TRY(entry(reply, "mpris:length", "x", &s.duration));
+        return sd_bus_message_close_container(reply);
+    }
+    int value = IS("CanRaise") || IS("CanPlay") || IS("CanPause") || IS("CanControl");
+    if (IS("CanGoNext")) value = s.next;
+    if (IS("CanGoPrevious")) value = s.previous;
+    if (IS("CanSeek")) value = s.seekable;
+    return sd_bus_message_append(reply, "b", value);
+#undef IS
+}
+
+static int volume_set(sd_bus *bus, const char *path, const char *interface,
+                      const char *name, sd_bus_message *value, void *userdata, sd_bus_error *error) {
+    (void)bus; (void)path; (void)interface; (void)name; (void)userdata; (void)error;
+    double volume;
+    return sd_bus_message_read(value, "d", &volume);
+}
+
+static int method(sd_bus_message *m, void *userdata, sd_bus_error *error) {
+    (void)error;
+    struct media_service *service = userdata;
+    const char *member = sd_bus_message_get_member(m), *cmd = NULL;
+    double to = 0;
+    if (!strcmp(member, "Raise")) cmd = "raise";
+    else if (!strcmp(member, "Play")) cmd = "play";
+    else if (!strcmp(member, "Pause")) cmd = "pause";
+    else if (!strcmp(member, "PlayPause")) cmd = "playpause";
+    else if (!strcmp(member, "Stop")) cmd = "stop";
+    else if (!strcmp(member, "Next")) cmd = "next";
+    else if (!strcmp(member, "Previous")) cmd = "prev";
+    else if (!strcmp(member, "Seek") || !strcmp(member, "SetPosition")) {
+        struct media_snapshot s = {0};
+        service->snapshot(service->context, &s);
+        int64_t pos;
+        if (!strcmp(member, "Seek")) {
+            TRY(sd_bus_message_read(m, "x", &pos));
+            to = ((double)s.position + (double)pos) / 1e6;
+            if (to < 0) to = 0;
+            cmd = "seek";
+        } else {
+            const char *track;
+            TRY(sd_bus_message_read(m, "ox", &track, &pos));
+            if (pos >= 0 && !strcmp(track, s.track)) {
+                to = (double)pos / 1e6;
+                cmd = "seek";
+            }
+        }
+    }
+    if (cmd) TRY(service->command(service->context, cmd, to));
+    return sd_bus_reply_method_return(m, "");
+}
+
+#define PROP(n,s,f) SD_BUS_PROPERTY(n,s,property,0,f)
+#define CONST SD_BUS_VTABLE_PROPERTY_CONST
+#define CHANGE SD_BUS_VTABLE_PROPERTY_EMITS_CHANGE
+#define METHOD(n,s) SD_BUS_METHOD(n,s,"",method,SD_BUS_VTABLE_UNPRIVILEGED)
+static const sd_bus_vtable root[] = {
+    SD_BUS_VTABLE_START(0),
+    METHOD("Raise",""), METHOD("Quit",""),
+    PROP("CanQuit","b",CONST), PROP("CanRaise","b",CONST),
+    PROP("HasTrackList","b",CONST), PROP("Identity","s",CONST),
+    PROP("DesktopEntry","s",CONST), PROP("SupportedUriSchemes","as",CONST),
+    PROP("SupportedMimeTypes","as",CONST),
+    SD_BUS_VTABLE_END
+};
+static const sd_bus_vtable player[] = {
+    SD_BUS_VTABLE_START(0),
+    METHOD("Next",""), METHOD("Previous",""), METHOD("Pause",""),
+    METHOD("PlayPause",""), METHOD("Stop",""), METHOD("Play",""),
+    METHOD("Seek","x"), METHOD("SetPosition","ox"), METHOD("OpenUri","s"),
+    PROP("PlaybackStatus","s",CHANGE), PROP("Metadata","a{sv}",CHANGE),
+    PROP("Position","x",0), PROP("Rate","d",CHANGE),
+    PROP("MinimumRate","d",CONST), PROP("MaximumRate","d",CONST),
+    SD_BUS_WRITABLE_PROPERTY("Volume","d",property,volume_set,0,0),
+    PROP("CanGoNext","b",CHANGE), PROP("CanGoPrevious","b",CHANGE),
+    PROP("CanPlay","b",CONST), PROP("CanPause","b",CONST),
+    PROP("CanSeek","b",CHANGE), PROP("CanControl","b",CONST),
+    SD_BUS_SIGNAL("Seeked","x",0),
+    SD_BUS_VTABLE_END
+};
+
+int media_open(struct media_service *s, const char *name) {
+    int r = sd_bus_open_user(&s->bus);
+    if (r < 0) goto fail;
+    r = sd_bus_add_object_vtable(s->bus, NULL, PATH, ROOT, root, s);
+    if (r < 0) goto fail;
+    r = sd_bus_add_object_vtable(s->bus, NULL, PATH, PLAYER, player, s);
+    if (r < 0) goto fail;
+    r = sd_bus_request_name(s->bus, name, 0);
+    if (r < 0) goto fail;
+    return 0;
+fail:
+    media_close(s);
+    return r;
+}
+
+void media_close(struct media_service *s) {
+    s->bus = sd_bus_flush_close_unref(s->bus);
+}
