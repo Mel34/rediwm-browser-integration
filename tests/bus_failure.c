@@ -23,7 +23,7 @@ int main(void) {
     CHECK(failed_index == 0);
     CHECK(sd_bus_get_fd(survivor) >= 0);
     sd_bus_unref(lost);
-    sd_bus_flush_close_unref(survivor);
+    sd_bus_close_unref(survivor);
     puts("PASS: one failed D-Bus player is identified; survivor remains usable");
     return 0;
 }
