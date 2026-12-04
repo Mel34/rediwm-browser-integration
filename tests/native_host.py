@@ -66,7 +66,8 @@ def players():
 
 def main():
     before = set(players())
-    proc = subprocess.Popen([sys.argv[1]], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    env = dict(os.environ, REDIWM_MEDIA_BROWSER="firefox")
+    proc = subprocess.Popen([sys.argv[1]], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
     try:
         send(proc, type="update", id=71, title="Native test", site="Test site",
              artist="Test artist", playing=False, position=5, duration=120, canSeek=True)
@@ -113,7 +114,8 @@ def main():
 if __name__ == "__main__":
     main()
     for payload in (b"\x01", struct.pack("@I", 10) + b"{}", struct.pack("@I", 0), struct.pack("@I", 1048577)):
-        result = subprocess.run([sys.argv[1]], input=payload, capture_output=True, timeout=5)
+        result = subprocess.run([sys.argv[1]], input=payload, capture_output=True, timeout=5,
+                                env=dict(os.environ, REDIWM_MEDIA_BROWSER="firefox"))
         assert result.returncode != 0, "Invalid frame accepted"
         assert not result.stdout, "Diagnostics leaked into native messaging stdout"
     print("PASS: truncated, zero-length and oversized frame rejection")
