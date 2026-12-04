@@ -40,7 +40,7 @@ int main(void) {
 
     size_t got = 0;
     for (int attempt = 0; attempt < 10000 && got < CAPACITY; ++attempt) {
-        CHECK(media_poll(NULL, 0) >= 0);
+        CHECK(media_poll(NULL, 0, NULL) >= 0);
         for (;;) {
             ssize_t n = read(pipefd[0], actual + got, CAPACITY - got);
             if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
@@ -54,7 +54,7 @@ int main(void) {
 
     close(pipefd[0]);
     CHECK(media_write(expected, 1) == 0);
-    CHECK(media_poll(NULL, 0) == -EPIPE);
+    CHECK(media_poll(NULL, 0, NULL) == -EPIPE);
 
     CHECK(dup2(saved_out, STDOUT_FILENO) == STDOUT_FILENO);
     CHECK(dup2(saved_in, STDIN_FILENO) == STDIN_FILENO);
