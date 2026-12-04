@@ -4,9 +4,9 @@
 #   ./install.sh --remove   uninstall
 set -eu
 
-NOMBRE=zen_mpris_tabs
-DESTINO="${XDG_DATA_HOME:-$HOME/.local/share}/zen-mpris-tabs"
-IDS='"zen-mpris-tabs@afesant.github.io"'
+NOMBRE=rediwm_media
+DESTINO="${XDG_DATA_HOME:-$HOME/.local/share}/rediwm-browser-integration"
+IDS='"media@rediwm"'
 # Firefox reads ~/.mozilla; Zen and LibreWolf each have their own folder.
 CARPETAS="$HOME/.mozilla/native-messaging-hosts $HOME/.zen/native-messaging-hosts $HOME/.librewolf/native-messaging-hosts"
 
