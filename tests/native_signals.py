@@ -5,6 +5,8 @@ Requires dbus-fast for tests only; the Zig native host itself does not use Pytho
 """
 import asyncio
 import os
+import re
+from pathlib import Path
 import subprocess
 import sys
 
@@ -60,6 +62,8 @@ async def main():
                 changes.append((interface, set(changed)))
         )
         player.on_seeked(lambda position: seeks.append(position))
+        # Let the session bus install both signal match rules before publishing.
+        await asyncio.sleep(0.1)
 
         send(proc, type="update", id=91, site="Signal test",
              title="Updated", position=42, duration=120,
@@ -81,6 +85,33 @@ async def main():
             proc.wait()
         if bus is not None:
             bus.disconnect()
+
+    # Exercise the production path: inherit no override and derive the actual
+    # parent process name from /proc/<ppid>/comm.
+    auto_env = dict(os.environ)
+    auto_env.pop("REDIWM_MEDIA_BROWSER", None)
+    parent = Path("/proc/self/comm").read_text().strip().lower()
+    expected = re.sub(r"[^a-z0-9_]", "_", parent.removesuffix("-bin"))[:40]
+    if expected and expected[0].isdigit():
+        expected = "b" + expected[1:]
+    if not expected:
+        expected = "firefox"
+    auto_proc = subprocess.Popen([sys.argv[1]], stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, env=auto_env)
+    try:
+        send(auto_proc, type="update", id=92, title="Autodetect")
+        def auto_discovered():
+            return [p for p in set(players()) - before if p.endswith(".tab92")]
+        await wait_until(auto_discovered, "automatic browser identification")
+        assert auto_discovered()[0].startswith(expected + ".instance"), (
+            expected, auto_discovered())
+        auto_proc.stdin.close()
+        assert auto_proc.wait(timeout=5) == 0
+        print("PASS: parent-process browser identification")
+    finally:
+        if auto_proc.poll() is None:
+            auto_proc.kill()
+            auto_proc.wait()
 
 if __name__ == "__main__":
     asyncio.run(main())
