@@ -1,0 +1,151 @@
+const std = @import("std");
+const player = @import("player.zig");
+const framing = @import("native_messaging.zig");
+const c = @import("mpris.zig").c;
+const a = std.heap.page_allocator;
+
+fn micros(seconds: f64) i64 {
+    return @intFromFloat(@min(@max(seconds * 1e6, 0), 9e18));
+}
+
+const Tab = struct {
+    state: player.Player,
+    service: c.struct_media_service,
+    identity: [:0]u8,
+    track: [128:0]u8 = undefined,
+
+    fn snapshot(ctx: ?*anyopaque, out: *c.struct_media_snapshot) callconv(.c) void {
+        const self: *Tab = @ptrCast(@alignCast(ctx.?));
+        const s = self.state.message.parsed.value;
+        const track = std.fmt.bufPrintZ(&self.track, "/org/mpris/MediaPlayer2/firefox/tab{d}/t{d}", .{ s.id, self.state.track }) catch unreachable;
+        out.* = .{
+            .identity = self.identity.ptr,
+            .desktop = "firefox",
+            .track = track.ptr,
+            .title = if (s.title.len > 0) s.title.ptr else self.identity.ptr,
+            .url = s.url.ptr,
+            .artist = if (s.artist.len > 0) s.artist.ptr else s.site.ptr,
+            .album = s.album.ptr,
+            .art = s.art.ptr,
+            .playing = @intFromBool(s.playing),
+            .next = @intFromBool(s.canNext),
+            .previous = @intFromBool(s.canPrev),
+            .seekable = @intFromBool(s.canSeek),
+            .position = micros(self.state.position(c.media_now())),
+            .duration = micros(s.duration),
+            .rate = s.rate,
+        };
+    }
+
+    fn command(ctx: ?*anyopaque, cmd: [*:0]const u8, to: f64) callconv(.c) c_int {
+        const self: *Tab = @ptrCast(@alignCast(ctx.?));
+        const id = self.state.message.parsed.value.id;
+        var buffer: [256]u8 = undefined;
+        const json = std.fmt.bufPrint(buffer[4..], "{{\"id\":{d},\"cmd\":\"{s}\",\"to\":{d}}}", .{ id, std.mem.span(cmd), to }) catch return -5;
+        const header = framing.encodeHeader(json.len) catch return -5;
+        buffer[0..4].* = header;
+        return c.media_write(&buffer, @intCast(json.len + 4));
+    }
+
+    fn close(self: *Tab) void {
+        c.media_close(&self.service);
+        self.state.message.deinit();
+        a.free(self.identity);
+        a.destroy(self);
+    }
+};
+
+const Host = struct {
+    tabs: std.AutoHashMapUnmanaged(u32, *Tab) = .empty,
+    nonce: u64,
+
+    fn deinit(self: *Host) void {
+        var it = self.tabs.valueIterator();
+        while (it.next()) |tab| tab.*.close();
+        self.tabs.deinit(a);
+    }
+
+    fn apply(self: *Host, message: player.Message) !void {
+        const s = message.parsed.value;
+        if (std.mem.eql(u8, s.type, "remove")) {
+            defer message.deinit();
+            if (self.tabs.fetchRemove(s.id)) |entry| entry.value.close();
+            return;
+        }
+        if (self.tabs.get(s.id)) |tab| {
+            const old = tab.state.message.parsed.value;
+            var mask: c_uint = 0;
+            if (old.playing != s.playing) mask |= 1;
+            if (!std.mem.eql(u8, old.title, s.title) or !std.mem.eql(u8, old.url, s.url) or !std.mem.eql(u8, old.artist, s.artist) or !std.mem.eql(u8, old.album, s.album) or !std.mem.eql(u8, old.art, s.art) or !std.mem.eql(u8, old.site, s.site) or old.duration != s.duration) mask |= 2;
+            if (old.canNext != s.canNext) mask |= 4;
+            if (old.canPrev != s.canPrev) mask |= 8;
+            if (old.canSeek != s.canSeek) mask |= 16;
+            if (old.rate != s.rate) mask |= 32;
+            tab.state.replace(message, c.media_now());
+            if (c.media_changed(&tab.service, mask, @intFromBool(s.seeked), micros(tab.state.position(c.media_now()))) < 0) return error.BusSignal;
+            return;
+        }
+        errdefer message.deinit();
+        if (self.tabs.count() >= 256) return error.PlayerLimit;
+        const tab = try a.create(Tab);
+        errdefer a.destroy(tab);
+        const identity = try a.dupeZ(u8, if (s.site.len > 0) s.site else "Firefox");
+        errdefer a.free(identity);
+        tab.* = .{
+            .state = .{ .message = message, .updated_us = c.media_now() },
+            .identity = identity,
+            .service = .{ .bus = null, .context = tab, .snapshot = Tab.snapshot, .command = Tab.command },
+        };
+        var name_buffer: [128]u8 = undefined;
+        const name = try std.fmt.bufPrintZ(&name_buffer, "org.mpris.MediaPlayer2.firefox.instance{x}.tab{d}", .{ self.nonce, s.id });
+        if (c.media_open(&tab.service, name.ptr) < 0) return error.BusRegistration;
+        errdefer c.media_close(&tab.service);
+        try self.tabs.put(a, s.id, tab);
+    }
+
+    fn run(self: *Host) !void {
+        const buffer = try a.alloc(u8, framing.max_message);
+        defer a.free(buffer);
+        var header: framing.Header = undefined;
+        var used: usize = 0;
+        var length: usize = 0;
+        while (true) {
+            var services: [256]*c.struct_media_service = undefined;
+            var count: usize = 0;
+            var it = self.tabs.valueIterator();
+            while (it.next()) |tab| {
+                services[count] = &tab.*.service;
+                count += 1;
+            }
+            const ready = c.media_poll(&services, @intCast(count));
+            if (ready < 0) return error.BusPoll;
+            if (ready == 0) continue;
+            const target = if (length == 0) header[used..] else buffer[used..length];
+            const n = c.media_read(target.ptr, @intCast(target.len));
+            if (n < 0) return error.NativeRead;
+            if (n == 0) return;
+            used += @intCast(n);
+            if (length == 0 and used == header.len) {
+                length = try framing.decodeHeader(header);
+                used = 0;
+            } else if (length != 0 and used == length) {
+                const msg = player.Message.parse(a, buffer[0..length]) catch {
+                    length = 0;
+                    used = 0;
+                    continue;
+                };
+                length = 0;
+                used = 0;
+                try self.apply(msg);
+            }
+        }
+    }
+};
+
+pub fn main() !void {
+    var nonce: u64 = undefined;
+    if (c.media_init(&nonce) < 0) return error.Random;
+    var host: Host = .{ .nonce = nonce };
+    defer host.deinit();
+    try host.run();
+}
