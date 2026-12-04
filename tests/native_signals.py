@@ -53,8 +53,8 @@ async def main():
         assert root_identity == 's "zen_browser"', root_identity
         track = subprocess.check_output([
             "playerctl", "-p", name, "metadata", "mpris:trackid"
-        ], text=True).strip()
-        assert track.startswith("/org/mpris/MediaPlayer2/zen_browser/tab91/"), track
+        ], text=True).strip().strip("\"'")
+        assert track.startswith("/org/mpris/MediaPlayer2/zen_browser/tab91/"), repr(track)
 
         changes, seeks = [], []
         props.on_properties_changed(
