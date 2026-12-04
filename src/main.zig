@@ -66,6 +66,28 @@ const Host = struct {
         self.tabs.deinit(a);
     }
 
+    fn uniqueIdentity(self: *Host, base: []const u8) ![]u8 {
+        var suffix: usize = 1;
+        while (true) : (suffix += 1) {
+            const candidate = if (suffix == 1) try a.dupe(u8, base) else try std.fmt.allocPrint(a, "{s} ({d})", .{ base, suffix });
+            defer a.free(candidate);
+            var used = false;
+            var it = self.tabs.valueIterator();
+            while (it.next()) |tab| {
+                const identity = tab.*.identity;
+                if (std.mem.eql(u8, candidate, identity[0 .. identity.len - 1])) {
+                    used = true;
+                    break;
+                }
+            }
+            if (used) continue;
+            const identity = try a.alloc(u8, candidate.len + 1);
+            @memcpy(identity[0..candidate.len], candidate);
+            identity[candidate.len] = 0;
+            return identity;
+        }
+    }
+
     fn apply(self: *Host, message: player.Message) !void {
         const s = message.parsed.value;
         if (std.mem.eql(u8, s.type, "remove")) {
@@ -84,7 +106,10 @@ const Host = struct {
             if (old.rate != s.rate) mask |= 32;
             const seeked = s.seeked;
             tab.state.replace(message, c.media_now());
-            if (c.media_changed(&tab.service, mask, @intFromBool(seeked), micros(tab.state.position(c.media_now()))) < 0) return error.BusSignal;
+            if (c.media_changed(&tab.service, mask, @intFromBool(seeked), micros(tab.state.position(c.media_now()))) < 0) {
+                if (self.tabs.fetchRemove(s.id)) |entry| entry.value.close();
+                return error.BusSignal;
+            }
             return;
         }
         errdefer message.deinit();
@@ -92,9 +117,7 @@ const Host = struct {
         const tab = try a.create(Tab);
         errdefer a.destroy(tab);
         const identity_text = if (s.site.len > 0) s.site else "Firefox";
-        const identity = try a.alloc(u8, identity_text.len + 1);
-        @memcpy(identity[0..identity_text.len], identity_text);
-        identity[identity_text.len] = 0;
+        const identity = try self.uniqueIdentity(identity_text);
         errdefer a.free(identity);
         tab.* = .{
             .state = .{ .message = message, .updated_us = c.media_now() },
@@ -129,7 +152,10 @@ const Host = struct {
             const target = if (length == 0) header[used..] else buffer[used..length];
             const n = c.media_read(target.ptr, @intCast(target.len));
             if (n < 0) return error.NativeRead;
-            if (n == 0) return;
+            if (n == 0) {
+                if (used != 0 or length != 0) return error.TruncatedFrame;
+                return;
+            }
             used += @intCast(n);
             if (length == 0 and used == header.len) {
                 length = try framing.decodeHeader(header);
@@ -142,7 +168,9 @@ const Host = struct {
                 };
                 length = 0;
                 used = 0;
-                try self.apply(msg);
+                self.apply(msg) catch |err| {
+                    _ = c.report_error(@errorName(err).ptr);
+                };
             }
         }
     }
