@@ -20,7 +20,8 @@ void media_close(struct media_service *);
 const char *media_browser(void);
 uint64_t media_now(void);
 int media_init(uint64_t *nonce);
-int media_poll(struct media_service **services, unsigned count);
+/* 0: no input, 1: input ready, 2: failed service at failed_index; <0: host failure */
+int media_poll(struct media_service **services, unsigned count, unsigned *failed_index);
 int media_read(void *buffer, unsigned size);
 int media_write(const void *buffer, unsigned size);
 int media_changed(struct media_service *service, unsigned mask, int seeked, int64_t position);
