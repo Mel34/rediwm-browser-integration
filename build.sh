@@ -1,5 +1,5 @@
 #!/bin/sh
-# Packs the extension into dist/rediwm-browser-integration-<versión>.xpi
+# Packs the extension into dist/rediwm-browser-integration-<version>.xpi
 set -eu
 cd "$(dirname "$0")"
 v=$(python3 -c 'import json; print(json.load(open("extension/manifest.json"))["version"])')
