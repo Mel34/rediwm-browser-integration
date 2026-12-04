@@ -145,3 +145,79 @@ fail:
 void media_close(struct media_service *s) {
     s->bus = sd_bus_flush_close_unref(s->bus);
 }
+
+#include <poll.h>
+#include <time.h>
+#include <unistd.h>
+#include <limits.h>
+#include <sys/random.h>
+#include <signal.h>
+
+uint64_t media_now(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000 + t.tv_nsec / 1000;
+}
+
+int media_init(uint64_t *nonce) {
+    signal(SIGPIPE, SIG_IGN);
+    return getrandom(nonce, sizeof(*nonce), 0) == sizeof(*nonce) ? 0 : -EIO;
+}
+
+int media_poll(struct media_service **services, unsigned count) {
+    struct pollfd fds[257] = {{.fd = 0, .events = POLLIN}};
+    uint64_t deadline = UINT64_MAX;
+    for (unsigned i = 0; i < count; ++i) {
+        sd_bus *bus = services[i]->bus;
+        int r = sd_bus_process(bus, NULL);
+        if (r < 0) return r;
+        if (r > 0) deadline = 0;
+        int fd = sd_bus_get_fd(bus), events = sd_bus_get_events(bus);
+        if (fd < 0) return fd;
+        if (events < 0) return events;
+        fds[i+1] = (struct pollfd){.fd = fd, .events = events};
+        uint64_t timeout;
+        r = sd_bus_get_timeout(bus, &timeout);
+        if (r < 0) return r;
+        if (timeout < deadline) deadline = timeout;
+    }
+    uint64_t now = media_now();
+    uint64_t delta = deadline > now ? deadline - now : 0;
+    int ms = deadline == UINT64_MAX ? -1 : delta / 1000 >= INT_MAX ? INT_MAX : (int)((delta + 999) / 1000);
+    int r = poll(fds, count + 1, ms);
+    if (r < 0) return errno == EINTR ? 0 : -errno;
+    return fds[0].revents ? 1 : 0;
+}
+
+int media_read(void *buffer, unsigned size) {
+    ssize_t n;
+    do { n = read(0, buffer, size); } while (n < 0 && errno == EINTR);
+    return n < 0 ? -errno : (int)n;
+}
+
+int media_write(const void *buffer, unsigned size) {
+    const char *p = buffer;
+    while (size) {
+        ssize_t n = write(1, p, size);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return n < 0 ? -errno : -EIO;
+        p += n;
+        size -= n;
+    }
+    return 0;
+}
+
+int media_changed(struct media_service *s, unsigned mask, int seeked, int64_t position) {
+    char *names[7];
+    unsigned n = 0;
+    if (mask & 1) names[n++] = "PlaybackStatus";
+    if (mask & 2) names[n++] = "Metadata";
+    if (mask & 4) names[n++] = "CanGoNext";
+    if (mask & 8) names[n++] = "CanGoPrevious";
+    if (mask & 16) names[n++] = "CanSeek";
+    if (mask & 32) names[n++] = "Rate";
+    names[n] = NULL;
+    if (n) TRY(sd_bus_emit_properties_changed_strv(s->bus, PATH, PLAYER, names));
+    if (seeked) TRY(sd_bus_emit_signal(s->bus, PATH, PLAYER, "Seeked", "x", position));
+    return 0;
+}
