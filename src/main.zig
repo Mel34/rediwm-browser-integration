@@ -17,11 +17,11 @@ const Tab = struct {
     fn snapshot(ctx: ?*anyopaque, out: *c.struct_media_snapshot) callconv(.c) void {
         const self: *Tab = @ptrCast(@alignCast(ctx.?));
         const s = self.state.message.parsed.value;
-        const track = std.fmt.bufPrint(&self.track, "/org/mpris/MediaPlayer2/firefox/tab{d}/t{d}", .{ s.id, self.state.track }) catch unreachable;
+        const track = std.fmt.bufPrint(&self.track, "/org/mpris/MediaPlayer2/{s}/tab{d}/t{d}", .{ std.mem.span(c.media_browser()), s.id, self.state.track }) catch unreachable;
         self.track[track.len] = 0;
         out.* = .{
             .identity = @ptrCast(self.identity.ptr),
-            .desktop = "firefox",
+            .desktop = c.media_browser(),
             .track = @ptrCast(track.ptr),
             .title = if (s.title.len > 0) s.title.ptr else @as([*:0]const u8, @ptrCast(self.identity.ptr)),
             .url = s.url.ptr,
@@ -116,7 +116,7 @@ const Host = struct {
         if (self.tabs.count() >= 256) return error.PlayerLimit;
         const tab = try a.create(Tab);
         errdefer a.destroy(tab);
-        const identity_text = if (s.site.len > 0) s.site else "Firefox";
+        const identity_text = if (s.site.len > 0) s.site else std.mem.span(c.media_browser());
         const identity = try self.uniqueIdentity(identity_text);
         errdefer a.free(identity);
         tab.* = .{
@@ -125,7 +125,7 @@ const Host = struct {
             .service = .{ .bus = null, .context = tab, .snapshot = Tab.snapshot, .command = Tab.command },
         };
         var name_buffer: [128]u8 = undefined;
-        const name = try std.fmt.bufPrint(&name_buffer, "org.mpris.MediaPlayer2.firefox.instance{x}.tab{d}", .{ self.nonce, s.id });
+        const name = try std.fmt.bufPrint(&name_buffer, "org.mpris.MediaPlayer2.{s}.instance{x}.tab{d}", .{ std.mem.span(c.media_browser()), self.nonce, s.id });
         name_buffer[name.len] = 0;
         if (c.media_open(&tab.service, @ptrCast(name.ptr)) < 0) return error.BusRegistration;
         errdefer c.media_close(&tab.service);
