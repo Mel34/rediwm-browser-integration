@@ -240,7 +240,7 @@ class Player:
     def metadata(self):
         e = self.state
         md = {
-            "mpris:track_id": Variant("o", self.track_id()),
+            "mpris:trackid": Variant("o", self.track_id()),
             "xesam:title": Variant("s", e.get("title") or self.identity),
             "xesam:url": Variant("s", e.get("url") or ""),
         }
