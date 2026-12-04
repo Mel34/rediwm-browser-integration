@@ -9,7 +9,29 @@ import sys
 import time
 
 def ctl(*args):
-    return subprocess.check_output(["playerctl", *args], text=True).strip()
+    return subprocess.check_output(["playerctl", *args], text=True, stderr=subprocess.STDOUT).strip()
+
+def ready_status(name):
+    try:
+        return ctl("-p", name, "status") == "Paused"
+    except subprocess.CalledProcessError:
+        return False
+
+def diagnostics(name):
+    bus_name = "org.mpris.MediaPlayer2." + name
+    path = "/org/mpris/MediaPlayer2"
+    for args in (
+        ["busctl", "--user", "introspect", bus_name, path],
+        ["busctl", "--user", "get-property", bus_name, path,
+         "org.mpris.MediaPlayer2.Player", "PlaybackStatus"],
+        ["busctl", "--user", "get-property", bus_name, path,
+         "org.mpris.MediaPlayer2.Player", "Metadata"],
+        ["playerctl", "-p", name, "status"],
+    ):
+        result = subprocess.run(args, text=True, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, timeout=5)
+        print(f"DIAGNOSTIC {args!r}: exit={result.returncode}\\n{result.stdout}", file=sys.stderr)
+
 
 def wait_for(predicate):
     for _ in range(100):
@@ -45,7 +67,11 @@ def main():
              artist="Test artist", playing=False, position=5, duration=120, canSeek=True)
         wait_for(lambda: any(p.endswith(".tab71") for p in set(players()) - before))
         name = next(p for p in set(players()) - before if p.endswith(".tab71"))
-        assert ctl("-p", name, "status") == "Paused"
+        try:
+            wait_for(lambda: ready_status(name))
+        except AssertionError:
+            diagnostics(name)
+            raise
         assert ctl("-p", name, "metadata", "xesam:title") == "Native test"
         assert ctl("-p", name, "metadata", "xesam:artist") == "Test artist"
         assert float(ctl("-p", name, "position")) == 5
