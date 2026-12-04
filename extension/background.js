@@ -1,6 +1,6 @@
 // Junta el estado de los marcos de cada pestaña y se lo pasa al host nativo,
 // que registra un reproductor MPRIS por pestaña.
-const HOST = "zen_mpris_tabs";
+const HOST = "rediwm_media";
 
 // tabId -> { info: {title, url, favIconUrl, windowId}, frames: Map(frameId -> {port, estado, t}) }
 const pestanas = new Map();
@@ -16,7 +16,7 @@ function conectarNativo() {
   port.onDisconnect.addListener(() => {
     // Ignore disconnects from an obsolete native-host connection.
     if (nativo !== port) return;
-    console.warn("zen-mpris-tabs: host desconectado", port.error && port.error.message);
+    console.warn("rediwm-browser-integration: host desconectado", port.error && port.error.message);
     nativo = null;
     setTimeout(conectarNativo, espera);
     espera = Math.min(espera * 2, 60000);
