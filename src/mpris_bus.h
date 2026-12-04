@@ -17,4 +17,12 @@ struct media_service {
 };
 int media_open(struct media_service *, const char *name);
 void media_close(struct media_service *);
+const char *media_browser(void);
+uint64_t media_now(void);
+int media_init(uint64_t *nonce);
+int media_poll(struct media_service **services, unsigned count);
+int media_read(void *buffer, unsigned size);
+int media_write(const void *buffer, unsigned size);
+int media_changed(struct media_service *service, unsigned mask, int seeked, int64_t position);
+int report_error(const char *name);
 #endif
