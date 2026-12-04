@@ -15,6 +15,9 @@ static int entry(sd_bus_message *m, const char *key, const char *sig, const void
         TRY(sd_bus_message_open_container(m, 'a', "s"));
         TRY(sd_bus_message_append(m, "s", (const char *)value));
         TRY(sd_bus_message_close_container(m));
+    } else if (sig[0] == 's' || sig[0] == 'o') {
+        const char *string_value = value;
+        TRY(sd_bus_message_append_basic(m, sig[0], &string_value));
     } else {
         TRY(sd_bus_message_append_basic(m, sig[0], value));
     }
