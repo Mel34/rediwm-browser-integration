@@ -57,7 +57,12 @@ def receive(proc):
     return json.loads(read_exact(struct.unpack("@I", read_exact(4))[0]))
 
 def players():
-    return ctl("-l").splitlines()
+    try:
+        return ctl("-l").splitlines()
+    except subprocess.CalledProcessError as exc:
+        if "No players found" in exc.output:
+            return []
+        raise
 
 def main():
     before = set(players())
@@ -83,16 +88,23 @@ def main():
         send(proc, type="update", id=71, title="Updated", playing=True, position=30)
         wait_for(lambda: ctl("-p", name, "status") == "Playing")
         assert ctl("-p", name, "metadata", "xesam:title") == "Updated"
-        send(proc, type="update", id=72, title="Second")
+        # Malformed payload must not poison the following valid frame.
+        proc.stdin.write(struct.pack("@I", 1) + b"{")
+        proc.stdin.flush()
+        send(proc, type="update", id=72, title="Second", site="Test site")
         wait_for(lambda: any(p.endswith(".tab72") for p in set(players()) - before))
         second = next(p for p in set(players()) - before if p.endswith(".tab72"))
+        identity = subprocess.check_output(["busctl", "--user", "get-property",
+            "org.mpris.MediaPlayer2." + second, "/org/mpris/MediaPlayer2",
+            "org.mpris.MediaPlayer2", "Identity"], text=True)
+        assert '"Test site (2)"' in identity, identity
         send(proc, type="remove", id=71)
         wait_for(lambda: name not in players())
         assert second in players()
         proc.stdin.close()
         assert proc.wait(timeout=5) == 0
         wait_for(lambda: second not in players())
-        print("PASS: metadata, commands, updates, independent tabs, removal and EOF")
+        print("PASS: metadata, commands, updates, malformed JSON recovery, unique identities, removal and EOF")
     finally:
         if proc.poll() is None:
             proc.kill()
@@ -100,3 +112,8 @@ def main():
 
 if __name__ == "__main__":
     main()
+    for payload in (b"\x01", struct.pack("@I", 10) + b"{}", struct.pack("@I", 0), struct.pack("@I", 1048577)):
+        result = subprocess.run([sys.argv[1]], input=payload, capture_output=True, timeout=5)
+        assert result.returncode != 0, "Invalid frame accepted"
+        assert not result.stdout, "Diagnostics leaked into native messaging stdout"
+    print("PASS: truncated, zero-length and oversized frame rejection")
