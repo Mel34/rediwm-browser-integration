@@ -151,7 +151,7 @@ const Host = struct {
             var failed_index: c_uint = 0;
             const ready = c.media_poll(&services, @intCast(count), &failed_index);
             if (ready == 2) {
-                if (self.tabs.fetchRemove(ids[failed_index])) |entry| entry.value.close();
+                if (self.tabs.fetchRemove(ids[@intCast(failed_index)])) |entry| entry.value.close();
                 _ = c.report_error("D-Bus player connection lost");
                 continue;
             }
