@@ -140,13 +140,21 @@ const Host = struct {
         var length: usize = 0;
         while (true) {
             var services: [256]*c.struct_media_service = undefined;
+            var ids: [256]u32 = undefined;
             var count: usize = 0;
-            var it = self.tabs.valueIterator();
-            while (it.next()) |tab| {
-                services[count] = &tab.*.service;
+            var it = self.tabs.iterator();
+            while (it.next()) |entry| {
+                services[count] = &entry.value_ptr.*.service;
+                ids[count] = entry.key_ptr.*;
                 count += 1;
             }
-            const ready = c.media_poll(&services, @intCast(count));
+            var failed_index: c_uint = 0;
+            const ready = c.media_poll(&services, @intCast(count), &failed_index);
+            if (ready == 2) {
+                if (self.tabs.fetchRemove(ids[failed_index])) |entry| entry.value.close();
+                _ = c.report_error("D-Bus player connection lost");
+                continue;
+            }
             if (ready < 0) return error.BusPoll;
             if (ready == 0) continue;
             const target = if (length == 0) header[used..] else buffer[used..length];
