@@ -56,7 +56,12 @@
   let ultimoTime = 0;
   function onEvento(e) {
     const el = e.target;
-    if (!el.paused && !el.muted && el.volume > 0) oidos.add(el);
+    // A play() request can succeed before playback actually starts.
+    // Only mark media as previously audible after playback/time advances.
+    if ((e.type === "playing" || e.type === "timeupdate" || e.type === "volumechange")
+        && !el.paused && !el.muted && el.volume > 0 && el.readyState > 0) {
+      oidos.add(el);
+    }
     if (!oidos.has(el)) return;
     if (e.type === "play" || e.type === "playing") actual = el;
     if (e.type === "timeupdate") {
