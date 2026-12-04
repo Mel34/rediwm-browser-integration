@@ -58,7 +58,7 @@ function harness() {
   }, { filename: "background.js" });
   function frame(tabId = 17, frameId = 0) {
     const p = port();
-    p.name = "medios";
+    p.name = "media";
     p.sender = { tab: {
       id: tabId,
       title: "Browser Tab",
