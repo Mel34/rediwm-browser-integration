@@ -146,7 +146,7 @@ fail:
 }
 
 void media_close(struct media_service *s) {
-    s->bus = sd_bus_flush_close_unref(s->bus);
+    s->bus = sd_bus_close_unref(s->bus);
 }
 
 #include <poll.h>
@@ -155,6 +155,23 @@ void media_close(struct media_service *s) {
 #include <limits.h>
 #include <sys/random.h>
 #include <signal.h>
+#include <fcntl.h>
+
+/* Single-threaded bounded output queue. Never block a D-Bus callback. */
+static unsigned char output[65536];
+static unsigned output_start, output_end;
+
+static int flush_output(void) {
+    while (output_start < output_end) {
+        ssize_t n = write(1, output + output_start, output_end - output_start);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return 0;
+        if (n <= 0) return n < 0 ? -errno : -EIO;
+        output_start += n;
+    }
+    output_start = output_end = 0;
+    return 0;
+}
 
 uint64_t media_now(void) {
     struct timespec t;
@@ -164,11 +181,14 @@ uint64_t media_now(void) {
 
 int media_init(uint64_t *nonce) {
     signal(SIGPIPE, SIG_IGN);
+    int flags = fcntl(1, F_GETFL);
+    if (flags < 0 || fcntl(1, F_SETFL, flags | O_NONBLOCK) < 0) return -errno;
     return getrandom(nonce, sizeof(*nonce), 0) == sizeof(*nonce) ? 0 : -EIO;
 }
 
 int media_poll(struct media_service **services, unsigned count) {
-    struct pollfd fds[257] = {{.fd = 0, .events = POLLIN}};
+    struct pollfd fds[258] = {{.fd = 0, .events = POLLIN}};
+    if (count > 256) return -EINVAL;
     uint64_t deadline = UINT64_MAX;
     for (unsigned i = 0; i < count; ++i) {
         sd_bus *bus = services[i]->bus;
@@ -187,8 +207,16 @@ int media_poll(struct media_service **services, unsigned count) {
     uint64_t now = media_now();
     uint64_t delta = deadline > now ? deadline - now : 0;
     int ms = deadline == UINT64_MAX ? -1 : delta / 1000 >= INT_MAX ? INT_MAX : (int)((delta + 999) / 1000);
-    int r = poll(fds, count + 1, ms);
+    int r = flush_output();
+    if (r < 0) return r;
+    fds[count + 1] = (struct pollfd){.fd = 1, .events = output_start < output_end ? POLLOUT : 0};
+    r = poll(fds, count + 2, ms);
     if (r < 0) return errno == EINTR ? 0 : -errno;
+    if (fds[count + 1].revents & (POLLERR | POLLHUP | POLLNVAL)) return -EPIPE;
+    if (fds[count + 1].revents & POLLOUT) {
+        r = flush_output();
+        if (r < 0) return r;
+    }
     return fds[0].revents ? 1 : 0;
 }
 
@@ -199,14 +227,14 @@ int media_read(void *buffer, unsigned size) {
 }
 
 int media_write(const void *buffer, unsigned size) {
-    const char *p = buffer;
-    while (size) {
-        ssize_t n = write(1, p, size);
-        if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) return n < 0 ? -errno : -EIO;
-        p += n;
-        size -= n;
+    if (size > sizeof(output) - (output_end - output_start)) return -ENOBUFS;
+    if (size > sizeof(output) - output_end) {
+        memmove(output, output + output_start, output_end - output_start);
+        output_end -= output_start;
+        output_start = 0;
     }
+    memcpy(output + output_end, buffer, size);
+    output_end += size;
     return 0;
 }
 
