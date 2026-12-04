@@ -32,7 +32,7 @@ function harness() {
     runtime: {
       onConnect: event(),
       connectNative(name) {
-        assert.equal(name, "zen_mpris_tabs");
+        assert.equal(name, "rediwm_media");
         const p = port();
         hosts.push(p);
         return p;
