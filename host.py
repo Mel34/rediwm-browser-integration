@@ -1,13 +1,8 @@
 #!/usr/bin/env python3
-"""Host nativo de la extensión "MPRIS por pestaña" para Zen.
+"""Reference native messaging host for RediWM browser media.
 
-Zen (como Firefox) expone un solo reproductor MPRIS para todo el navegador.
-La extensión manda aquí el estado de cada pestaña con audio/vídeo y este
-programa registra un reproductor org.mpris.MediaPlayer2.<navegador>.tab<ID> por
-cada una, con su propia conexión al bus (cada nombre necesita su propio
-/org/mpris/MediaPlayer2).
-
-Protocolo: native messaging de Firefox (uint32 nativo + JSON) por stdin/stdout.
+Each tab owns a separate MPRIS service and session-bus connection.
+Firefox native messaging uses a native-endian uint32 length followed by JSON.
 """
 import asyncio
 import json
@@ -22,27 +17,26 @@ from dbus_fast import BusType, PropertyAccess, Variant
 from dbus_fast.aio import MessageBus
 from dbus_fast.service import ServiceInterface, dbus_property, method, signal
 
-RUTA = "/org/mpris/MediaPlayer2"
+OBJECT_PATH = "/org/mpris/MediaPlayer2"
 LOG = os.path.expanduser("~/.cache/rediwm-browser-integration.log")
 
 
-def navegador():
-    """Nombre del navegador que nos lanzó (zen, firefox, librewolf...), para el
-    nombre en el bus y el DesktopEntry."""
+def browser_name():
+    """Return the launching browser name for MPRIS and DesktopEntry."""
     try:
         with open(f"/proc/{os.getppid()}/comm") as f:
-            nombre = f.read().strip()
+            name = f.read().strip()
     except OSError:
         return "firefox"
-    nombre = re.sub(r"-bin$", "", nombre.lower())
-    return re.sub(r"[^a-z0-9_]", "_", nombre) or "firefox"
+    name = re.sub(r"-bin$", "", name.lower())
+    return re.sub(r"[^a-z0-9_]", "_", name) or "firefox"
 
 
-NAVEGADOR = navegador()
+BROWSER = browser_name()
 # Tab IDs are only unique within one browser instance. Separate processes and
 # profiles must never contend for the same well-known MPRIS bus name.
-NOMBRE_BUS = f"org.mpris.MediaPlayer2.{NAVEGADOR}.instance{secrets.token_hex(8)}"
-MAX_MENSAJE = 1024 * 1024
+BUS_NAME = f"org.mpris.MediaPlayer2.{BROWSER}.instance{secrets.token_hex(8)}"
+MAX_MESSAGE = 1024 * 1024
 
 
 def log(*a):
@@ -53,23 +47,23 @@ def log(*a):
         pass
 
 
-salida = sys.stdout.buffer
+output = sys.stdout.buffer
 
 
-def enviar(msg):
-    datos = json.dumps(msg).encode()
-    salida.write(struct.pack("@I", len(datos)) + datos)
-    salida.flush()
+def send(msg):
+    data = json.dumps(msg).encode()
+    output.write(struct.pack("@I", len(data)) + data)
+    output.flush()
 
 
-class Raiz(ServiceInterface):
-    def __init__(self, jugador):
+class Root(ServiceInterface):
+    def __init__(self, player):
         super().__init__("org.mpris.MediaPlayer2")
-        self.j = jugador
+        self.j = player
 
     @method()
     def Raise(self):
-        enviar({"id": self.j.id, "cmd": "raise"})
+        send({"id": self.j.id, "cmd": "raise"})
 
     @method()
     def Quit(self):
@@ -89,11 +83,11 @@ class Raiz(ServiceInterface):
 
     @dbus_property(access=PropertyAccess.READ)
     def Identity(self) -> "s":
-        return self.j.identidad
+        return self.j.identity
 
     @dbus_property(access=PropertyAccess.READ)
     def DesktopEntry(self) -> "s":
-        return NAVEGADOR
+        return BROWSER
 
     @dbus_property(access=PropertyAccess.READ)
     def SupportedUriSchemes(self) -> "as":
@@ -104,46 +98,46 @@ class Raiz(ServiceInterface):
         return []
 
 
-class Reproductor(ServiceInterface):
-    def __init__(self, jugador):
+class PlayerInterface(ServiceInterface):
+    def __init__(self, player):
         super().__init__("org.mpris.MediaPlayer2.Player")
-        self.j = jugador
+        self.j = player
 
-    def _orden(self, cmd, **extra):
-        enviar({"id": self.j.id, "cmd": cmd, **extra})
+    def command(self, cmd, **extra):
+        send({"id": self.j.id, "cmd": cmd, **extra})
 
     @method()
     def Next(self):
-        self._orden("next")
+        self.command("next")
 
     @method()
     def Previous(self):
-        self._orden("prev")
+        self.command("prev")
 
     @method()
     def Pause(self):
-        self._orden("pause")
+        self.command("pause")
 
     @method()
     def PlayPause(self):
-        self._orden("playpause")
+        self.command("playpause")
 
     @method()
     def Stop(self):
-        self._orden("stop")
+        self.command("stop")
 
     @method()
     def Play(self):
-        self._orden("play")
+        self.command("play")
 
     @method()
     def Seek(self, offset: "x"):
-        self._orden("seek", to=max(0.0, self.j.posicion() + offset / 1e6))
+        self.command("seek", to=max(0.0, self.j.position() + offset / 1e6))
 
     @method()
     def SetPosition(self, track: "o", pos: "x"):
-        if track == self.j.trackid() and pos >= 0:
-            self._orden("seek", to=pos / 1e6)
+        if track == self.j.track_id() and pos >= 0:
+            self.command("seek", to=pos / 1e6)
 
     @method()
     def OpenUri(self, uri: "s"):
@@ -155,15 +149,15 @@ class Reproductor(ServiceInterface):
 
     @dbus_property(access=PropertyAccess.READ)
     def PlaybackStatus(self) -> "s":
-        return "Playing" if self.j.estado.get("playing") else "Paused"
+        return "Playing" if self.j.state.get("playing") else "Paused"
 
     @dbus_property(access=PropertyAccess.READ)
     def Metadata(self) -> "a{sv}":
-        return self.j.metadatos()
+        return self.j.metadata()
 
     @dbus_property(access=PropertyAccess.READ)
     def Position(self) -> "x":
-        return int(self.j.posicion() * 1e6)
+        return int(self.j.position() * 1e6)
 
     @dbus_property()
     def Volume(self) -> "d":
@@ -175,7 +169,7 @@ class Reproductor(ServiceInterface):
 
     @dbus_property(access=PropertyAccess.READ)
     def Rate(self) -> "d":
-        return float(self.j.estado.get("rate") or 1.0)
+        return float(self.j.state.get("rate") or 1.0)
 
     @dbus_property(access=PropertyAccess.READ)
     def MinimumRate(self) -> "d":
@@ -187,11 +181,11 @@ class Reproductor(ServiceInterface):
 
     @dbus_property(access=PropertyAccess.READ)
     def CanGoNext(self) -> "b":
-        return bool(self.j.estado.get("canNext"))
+        return bool(self.j.state.get("canNext"))
 
     @dbus_property(access=PropertyAccess.READ)
     def CanGoPrevious(self) -> "b":
-        return bool(self.j.estado.get("canPrev"))
+        return bool(self.j.state.get("canPrev"))
 
     @dbus_property(access=PropertyAccess.READ)
     def CanPlay(self) -> "b":
@@ -203,56 +197,56 @@ class Reproductor(ServiceInterface):
 
     @dbus_property(access=PropertyAccess.READ)
     def CanSeek(self) -> "b":
-        return bool(self.j.estado.get("canSeek"))
+        return bool(self.j.state.get("canSeek"))
 
     @dbus_property(access=PropertyAccess.READ)
     def CanControl(self) -> "b":
         return True
 
 
-class Jugador:
-    def __init__(self, tab_id, identidad):
+class Player:
+    def __init__(self, tab_id, identity):
         self.id = tab_id
-        self.identidad = identidad
-        self.estado = {}
+        self.identity = identity
+        self.state = {}
         self.t = time.monotonic()
-        self.pista = 0
+        self.track = 0
         self.bus = None
-        self.raiz = Raiz(self)
-        self.rep = Reproductor(self)
+        self.root = Root(self)
+        self.interface = PlayerInterface(self)
 
-    async def conectar(self):
+    async def connect(self):
         self.bus = await MessageBus(bus_type=BusType.SESSION).connect()
-        self.bus.export(RUTA, self.raiz)
-        self.bus.export(RUTA, self.rep)
-        await self.bus.request_name(f"{NOMBRE_BUS}.tab{self.id}")
+        self.bus.export(OBJECT_PATH, self.root)
+        self.bus.export(OBJECT_PATH, self.interface)
+        await self.bus.request_name(f"{BUS_NAME}.tab{self.id}")
 
-    def cerrar(self):
+    def close(self):
         if self.bus:
             self.bus.disconnect()
             self.bus = None
 
-    def trackid(self):
-        return f"/org/mpris/MediaPlayer2/{NAVEGADOR}/tab{self.id}/t{self.pista}"
+    def track_id(self):
+        return f"/org/mpris/MediaPlayer2/{BROWSER}/tab{self.id}/t{self.track}"
 
-    def posicion(self):
-        e = self.estado
+    def position(self):
+        e = self.state
         pos = float(e.get("position") or 0)
         if e.get("playing"):
             pos += (time.monotonic() - self.t) * float(e.get("rate") or 1)
         dur = float(e.get("duration") or 0)
         return min(pos, dur) if dur > 0 else pos
 
-    def metadatos(self):
-        e = self.estado
+    def metadata(self):
+        e = self.state
         md = {
-            "mpris:trackid": Variant("o", self.trackid()),
-            "xesam:title": Variant("s", e.get("title") or self.identidad),
+            "mpris:track_id": Variant("o", self.track_id()),
+            "xesam:title": Variant("s", e.get("title") or self.identity),
             "xesam:url": Variant("s", e.get("url") or ""),
         }
-        artista = e.get("artist") or e.get("site") or ""
-        if artista:
-            md["xesam:artist"] = Variant("as", [artista])
+        artist = e.get("artist") or e.get("site") or ""
+        if artist:
+            md["xesam:artist"] = Variant("as", [artist])
         if e.get("album"):
             md["xesam:album"] = Variant("s", e["album"])
         if e.get("art"):
@@ -262,16 +256,16 @@ class Jugador:
             md["mpris:length"] = Variant("x", int(dur * 1e6))
         return md
 
-    def actualizar(self, nuevo):
-        viejo = self.estado
-        if (viejo.get("title"), viejo.get("url")) != (nuevo.get("title"), nuevo.get("url")):
-            self.pista += 1
-        self.estado = nuevo
+    def update(self, new):
+        old = self.state
+        if (old.get("title"), old.get("url")) != (new.get("title"), new.get("url")):
+            self.track += 1
+        self.state = new
         self.t = time.monotonic()
         if not self.bus:
             return
-        cambios = {}
-        claves = {
+        changes = {}
+        keys = {
             "PlaybackStatus": ("playing",),
             "Metadata": ("title", "artist", "album", "art", "duration", "url", "site"),
             "CanGoNext": ("canNext",),
@@ -279,75 +273,75 @@ class Jugador:
             "CanSeek": ("canSeek",),
             "Rate": ("rate",),
         }
-        for prop, ks in claves.items():
-            if any(viejo.get(k) != nuevo.get(k) for k in ks):
-                cambios[prop] = getattr(self.rep, prop)
-        if cambios:
-            self.rep.emit_properties_changed(cambios)
-        if nuevo.get("seeked"):
-            self.rep.Seeked(int(self.posicion() * 1e6))
+        for prop, ks in keys.items():
+            if any(old.get(k) != new.get(k) for k in ks):
+                changes[prop] = getattr(self.interface, prop)
+        if changes:
+            self.interface.emit_properties_changed(changes)
+        if new.get("seeked"):
+            self.interface.Seeked(int(self.position() * 1e6))
 
 
-jugadores = {}
+players = {}
 
 
-def identidad_libre(sitio):
-    base = sitio or NAVEGADOR.capitalize()
-    usadas = {j.identidad for j in jugadores.values()}
-    nombre, n = base, 2
-    while nombre in usadas:
-        nombre, n = f"{base} ({n})", n + 1
-    return nombre
+def unique_identity(site):
+    base = site or BROWSER.capitalize()
+    used = {j.identity for j in players.values()}
+    name, n = base, 2
+    while name in used:
+        name, n = f"{base} ({n})", n + 1
+    return name
 
 
-async def manejar(msg):
+async def handle(msg):
     tab = msg.get("id")
     if type(tab) is not int or tab < 0:
         return
     if msg.get("type") == "remove":
-        j = jugadores.pop(tab, None)
+        j = players.pop(tab, None)
         if j:
-            j.cerrar()
+            j.close()
         return
     if msg.get("type") != "update":
         return
-    j = jugadores.get(tab)
+    j = players.get(tab)
     if not j:
-        j = Jugador(tab, identidad_libre(msg.get("site")))
-        log("nueva pestaña", tab)
-        j.actualizar(msg)
-        jugadores[tab] = j
+        j = Player(tab, unique_identity(msg.get("site")))
+        log("new tab", tab)
+        j.update(msg)
+        players[tab] = j
         try:
-            await j.conectar()
+            await j.connect()
         except Exception as e:  # noqa: BLE001
-            log("no se pudo registrar", tab, e)
-            jugadores.pop(tab, None)
-            j.cerrar()
+            log("could not register tab", tab, e)
+            players.pop(tab, None)
+            j.close()
         return
-    j.actualizar(msg)
+    j.update(msg)
 
 
-async def principal():
-    bucle = asyncio.get_running_loop()
-    lector = asyncio.StreamReader()
-    await bucle.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(lector), sys.stdin.buffer)
+async def main():
+    loop = asyncio.get_running_loop()
+    reader = asyncio.StreamReader()
+    await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), sys.stdin.buffer)
     while True:
         try:
-            cab = await lector.readexactly(4)
-            longitud = struct.unpack("@I", cab)[0]
-            if not 0 < longitud <= MAX_MENSAJE:
-                log("invalid native message length", longitud)
+            header = await reader.readexactly(4)
+            length = struct.unpack("@I", header)[0]
+            if not 0 < length <= MAX_MESSAGE:
+                log("invalid native message length", length)
                 break
-            datos = await lector.readexactly(longitud)
+            data = await reader.readexactly(length)
         except asyncio.IncompleteReadError:
-            break  # Zen se cerró
+            break  # Browser closed
         try:
-            await manejar(json.loads(datos))
+            await handle(json.loads(data))
         except Exception as e:  # noqa: BLE001
             log("error", repr(e))
-    for j in jugadores.values():
-        j.cerrar()
+    for j in players.values():
+        j.close()
 
 
 if __name__ == "__main__":
-    asyncio.run(principal())
+    asyncio.run(main())
