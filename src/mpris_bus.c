@@ -204,7 +204,7 @@ static void detect_browser(void) {
         }
     }
     if (!name || !*name) return;
-    size_t len = strcspn(name, "\\r\\n");
+    size_t len = strcspn(name, "\r\n");
     if (len >= 4 && !strncmp(name + len - 4, "-bin", 4)) len -= 4;
     size_t used = 0;
     for (size_t i = 0; i < len && used < sizeof(browser) - 1; ++i) {
@@ -214,7 +214,7 @@ static void detect_browser(void) {
                           (ch >= '0' && ch <= '9') || ch == '_' ? ch : '_';
     }
     if (!used) return;
-    browser[used] = '\\0';
+    browser[used] = '\0';
     if (browser[0] >= '0' && browser[0] <= '9') browser[0] = 'b';
 }
 
