@@ -24,8 +24,8 @@ command -v jq >/dev/null || { echo 'jq is required for safe policy merging.' >&2
 
 # A managed install owns only two Firefox policy keys. All other keys survive.
 check_policy() {
+    [ ! -L "$POLICY" ] || { echo 'Refusing symlinked policy file.' >&2; exit 1; }
     if [ -e "$POLICY" ]; then
-        [ ! -L "$POLICY" ] || { echo 'Refusing symlinked policy file.' >&2; exit 1; }
         jq -e 'type == "object" and (.policies | type == "object") and
             ((.policies.ExtensionSettings // {}) | type == "object") and
             ((.policies.Preferences // {}) | type == "object")' "$POLICY" >/dev/null ||
@@ -43,9 +43,6 @@ write_policy() {
     chmod 644 "$tmp"
     mv -f "$tmp" "$POLICY"
 }
-expected='{"installation_mode":"force_installed","install_url":$url}'
-pref='{"Value":false,"Status":"locked"}'
-
 if [ "$1" = '--remove' ]; then
     [ "$#" -eq 1 ] || usage
     [ -f "$MARKER" ] || { echo 'No system installation owned by this installer.' >&2; exit 1; }
@@ -89,6 +86,10 @@ if [ -f "$MARKER" ] && [ -e "$POLICY" ]; then
         .policies.Preferences["media.hardwaremediakeys.enabled"] ==
             {"Value":false,"Status":"locked"}' "$POLICY" >/dev/null ||
         { echo 'Managed policy values changed; refusing update.' >&2; exit 1; }
+fi
+if [ -L "$MANIFEST" ]; then
+    echo 'Refusing symlinked native manifest.' >&2
+    exit 1
 fi
 if [ -e "$MANIFEST" ]; then
     jq -e --arg host "$HOST" '
