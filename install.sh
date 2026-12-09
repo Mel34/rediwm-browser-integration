@@ -71,8 +71,61 @@ SIGNED_XPI=$2
 [ -x "$SOURCE_HOST" ] || { echo 'Build the native host first: zig build' >&2; exit 1; }
 command -v unzip >/dev/null || { echo 'unzip is required to inspect the XPI.' >&2; exit 1; }
 unzip -tqq "$SIGNED_XPI" || { echo 'Invalid XPI archive.' >&2; exit 1; }
-unzip -Z1 "$SIGNED_XPI" | grep -Eiq '^META-INF/[^/]+\.(rsa|ec|dsa)$' ||
+unzip -Z1 "$SIGNED_XPI" | grep -Eiq '^META-INF/[^/]+\.(rsa|ec|dsa)
+if [ ! -f "$MARKER" ] && [ -e "$POLICY" ]; then
+    jq -e '.policies.ExtensionSettings["media@rediwm"] == null and
+        .policies.Preferences["media.hardwaremediakeys.enabled"] == null' "$POLICY" >/dev/null ||
+        { echo 'Existing policy for RediWM extension or media keys; refusing to overwrite.' >&2; exit 1; }
+fi
+if [ -f "$MARKER" ] && [ -e "$POLICY" ]; then
+    jq -e --arg url "$URL" '
+        .policies.ExtensionSettings["media@rediwm"] ==
+            {"installation_mode":"force_installed","install_url":$url} and
+        .policies.Preferences["media.hardwaremediakeys.enabled"] ==
+            {"Value":false,"Status":"locked"}' "$POLICY" >/dev/null ||
+        { echo 'Managed policy values changed; refusing update.' >&2; exit 1; }
+fi
+if [ ! -f "$MARKER" ]; then
+    for artifact in "$HOST" "$MANIFEST" "$XPI"; do
+        if [ -e "$artifact" ] || [ -L "$artifact" ]; then
+            echo "Refusing to replace unowned system artifact: $artifact" >&2
+            exit 1
+        fi
+    done
+fi
+if [ -L "$HOST" ] || [ -L "$XPI" ] || [ -L "$MARKER" ]; then
+    echo 'Refusing symlinked installation artifact.' >&2
+    exit 1
+fi
+if [ -L "$MANIFEST" ]; then
+    echo 'Refusing symlinked native manifest.' >&2
+    exit 1
+fi
+if [ -e "$MANIFEST" ]; then
+    jq -e --arg host "$HOST" '
+        .name == "rediwm_media" and .path == $host and
+        .allowed_extensions == ["media@rediwm"]' "$MANIFEST" >/dev/null ||
+        { echo 'Different system native manifest exists; refusing overwrite.' >&2; exit 1; }
+fi
+mkdir -p "$(dirname "$HOST")" "$(dirname "$MANIFEST")" "$(dirname "$XPI")"
+install -m 755 "$SOURCE_HOST" "$HOST"
+install -m 644 "$SIGNED_XPI" "$XPI"
+printf '{"name":"rediwm_media","description":"RediWM per-tab native MPRIS host","path":"%s","type":"stdio","allowed_extensions":["%s"]}\n' "$HOST" "$EXT_ID" > "$MANIFEST"
+chmod 644 "$MANIFEST"
+write_policy '
+    .policies.ExtensionSettings["media@rediwm"] =
+        {"installation_mode":"force_installed","install_url":$url} |
+    .policies.Preferences["media.hardwaremediakeys.enabled"] =
+        {"Value":false,"Status":"locked"}'
+touch "$MARKER"
+echo 'System host and managed extension installed. Restart Firefox; verify about:policies.'
+echo 'If a per-user rediwm_media.json exists, it shadows the system manifest.'
+ ||
     { echo 'XPI lacks signing metadata; obtain an AMO-signed build.' >&2; exit 1; }
+unzip -p "$SIGNED_XPI" manifest.json | jq -e --arg id "$EXT_ID" '
+    .browser_specific_settings.gecko.id == $id or
+    .applications.gecko.id == $id' >/dev/null ||
+    { echo 'XPI extension ID must be media@rediwm.' >&2; exit 1; }
 check_policy
 if [ ! -f "$MARKER" ] && [ -e "$POLICY" ]; then
     jq -e '.policies.ExtensionSettings["media@rediwm"] == null and
